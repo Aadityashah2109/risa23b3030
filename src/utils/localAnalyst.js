@@ -1,4 +1,4 @@
-import { EVENT_META, HISTORICAL_2025 } from '../data/seedData.js';
+import { EVENT_META, HISTORICAL_2025, INDUSTRIES } from '../data/seedData.js';
 import { computeDashboardAnalytics } from './analytics.js';
 import { formatINR } from './formatters.js';
 
@@ -8,7 +8,15 @@ import { formatINR } from './formatters.js';
  */
 export function executeQueryTool(toolName, args = {}, state) {
   const analytics = computeDashboardAnalytics(state);
-  const { kpis, funnelStages, conversionBottleneck, expectedWeek4Prospects, prospectPaceGap, campaignStats, scenarios } = analytics;
+  const {
+    kpis,
+    funnelStages,
+    conversionBottleneck,
+    expectedWeek4Prospects,
+    prospectPaceGap,
+    campaignStats,
+    scenarios,
+  } = analytics;
   const { deals = [], tasks = [], assumptions, thresholds } = state;
 
   switch (toolName) {
@@ -61,6 +69,7 @@ export function executeQueryTool(toolName, args = {}, state) {
           id: c.id,
           number: c.number,
           name: c.name,
+          shortName: c.shortName,
           status: c.status,
           iceScore: c.ice.score,
           budgetAllocated: c.budgetAllocated,
@@ -83,13 +92,15 @@ export function executeQueryTool(toolName, args = {}, state) {
     case 'get_deals_breakdown': {
       const stageFilter = args?.stage;
       const campaignFilter = args?.campaignId;
+      const industryFilter = args?.industry;
       const filtered = deals.filter((d) => {
         if (stageFilter && d.stage !== stageFilter) return false;
         if (campaignFilter && d.campaignId !== campaignFilter) return false;
+        if (industryFilter && d.industry.toLowerCase() !== industryFilter.toLowerCase()) return false;
         return true;
       });
       const signedUnpaidDeals = deals
-        .filter((d) => ['Signed', 'Paid'].includes(d.stage) && (d.dealValue - (d.paidAmount || 0)) > 0)
+        .filter((d) => ['Signed', 'Paid'].includes(d.stage) && d.dealValue - (d.paidAmount || 0) > 0)
         .map((d) => ({
           id: d.id,
           brandName: d.brandName,
@@ -100,6 +111,7 @@ export function executeQueryTool(toolName, args = {}, state) {
           paidAmount: d.paidAmount || 0,
           unpaidBalance: d.dealValue - (d.paidAmount || 0),
           owner: d.owner,
+          notes: d.notes,
         }));
       return {
         sourceType: 'LIVE_2026_PIPELINE_DATA',
@@ -115,7 +127,7 @@ export function executeQueryTool(toolName, args = {}, state) {
         sourceType: 'LIVE_2026_TASKS_AND_AUDIT_LOG',
         openTasksCount: tasks.filter((t) => t.status !== 'Done').length,
         tasks,
-        recentAuditLog: (state.auditLog || []).slice(0, 6),
+        recentAuditLog: (state.auditLog || []).slice(0, 8),
       };
 
     case 'get_historical_2025_data':
@@ -176,7 +188,9 @@ function buildPendingActions(analytics, state) {
     const unpaidDeals = state.deals.filter(
       (d) => ['Signed', 'Paid'].includes(d.stage) && d.dealValue - (d.paidAmount || 0) > 0
     );
-    const names = unpaidDeals.map((d) => `${d.brandName} (${formatINR(d.dealValue - (d.paidAmount || 0))})`).join(', ');
+    const names = unpaidDeals
+      .map((d) => `${d.brandName} (${formatINR(d.dealValue - (d.paidAmount || 0))})`)
+      .join(', ');
     actions.push({
       id: 'act-payment-sprint',
       type: 'CREATE_TASK',
@@ -269,61 +283,297 @@ function buildPendingActions(analytics, state) {
   return actions;
 }
 
-/**
- * Deterministic client-side fallback analyst.
- * Computes everything from live state tools and strictly separates DATA vs ASSUMPTION.
- */
-export function runLocalAnalyst(query, state) {
-  const q = (query || '').toLowerCase().trim();
-  const analytics = computeDashboardAnalytics(state);
-  const { kpis, funnelStages, conversionBottleneck, expectedWeek4Prospects, prospectPaceGap, campaignStats, scenarios } = analytics;
-  const allActions = buildPendingActions(analytics, state);
+function detectBetMention(text) {
+  const t = text.toLowerCase();
+  if (t.includes('bet 1') || t.includes('bet-1') || t.includes('business') || t.includes('founder network') || t.includes('warm intro')) return 'bet-1';
+  if (t.includes('bet 2') || t.includes('bet-2') || t.includes('inbound') || t.includes('landing page')) return 'bet-2';
+  if (t.includes('bet 3') || t.includes('bet-3') || t.includes('reactivation') || t.includes('add-on') || t.includes('pipeline & revenue')) return 'bet-3';
+  if (t.includes('bet 4') || t.includes('bet-4') || t.includes('creator') || t.includes('referral') || t.includes('partner')) return 'bet-4';
+  if (t.includes('bet 5') || t.includes('bet-5') || t.includes('flagship') || t.includes('experiential')) return 'bet-5';
+  return null;
+}
 
-  // 1. Check for missing / unanswerable data fields first
-  const missingFieldKeywords = [
+function isUnsupportedQuestion(q) {
+  const unanswerablePatterns = [
     'marketing budget of',
     "brand's budget",
     'sponsor budget',
     'internal budget',
+    'company revenue',
+    'valuation',
+    'headcount',
     'competitor',
     'weather',
-    'attendee ticket',
+    'ticket price',
+    'attendee registration',
     'footfall actual',
     'post-event roi',
     'instagram ctr',
     'click-through',
     'cpc',
     'cpm',
+    'roas on meta',
+    'ad spend on instagram',
     'bank balance',
     'utr number',
+    'email address',
+    'phone number',
+    'contact email',
+    'did beardo pay',
+    'cash received in 2025',
+    '2025 cash collected',
+    'profit margin',
+    'venue rent',
+    'stage cost',
   ];
-  const mentionsBrandBudget =
-    (q.includes('budget') && (q.includes('zepto') || q.includes('cred') || q.includes('wakefit') || q.includes('swiggy') || q.includes('brand') || q.includes('sponsor'))) &&
+
+  if (unanswerablePatterns.some((kw) => q.includes(kw))) return true;
+
+  // Catch "what is <brand>'s budget / revenue / team size" while allowing "acquisition budget"
+  const asksAboutExternalBrandMetric =
+    (q.includes('budget') || q.includes('revenue') || q.includes('profit') || q.includes('ctr') || q.includes('phone') || q.includes('email')) &&
     !q.includes('acquisition') &&
     !q.includes('campaign') &&
     !q.includes('reallocate') &&
-    !q.includes('1.4');
+    !q.includes('redeploy') &&
+    !q.includes('reserve') &&
+    !q.includes('1.4') &&
+    !q.includes('cold email') &&
+    !q.includes('brand discovery email');
 
-  if (missingFieldKeywords.some((kw) => q.includes(kw)) || mentionsBrandBudget) {
+  return asksAboutExternalBrandMetric;
+}
+
+function inferFollowUpContext(q, history = []) {
+  const isFollowUp =
+    q.length < 75 &&
+    (q.includes('it') ||
+      q.includes('that') ||
+      q.includes('this') ||
+      q.includes('them') ||
+      q.includes('they') ||
+      q.startsWith('why') ||
+      q.startsWith('how much') ||
+      q.startsWith('what about') ||
+      q.startsWith('which deals') ||
+      q.startsWith('who owns') ||
+      q.startsWith('what should we do') ||
+      q.startsWith('and ') ||
+      q.startsWith('can we'));
+
+  if (!isFollowUp || !Array.isArray(history) || history.length === 0) {
+    return { isFollowUp: false, priorBetId: null, priorTopic: null };
+  }
+
+  const recentText = history
+    .slice(-4)
+    .map((m) => m.text || '')
+    .join('\n')
+    .toLowerCase();
+
+  const priorBetId = detectBetMention(recentText);
+  let priorTopic = null;
+  if (recentText.includes('signed contracts vs') || recentText.includes('unpaid')) priorTopic = 'signed_cash_gap';
+  else if (recentText.includes('bottleneck') || recentText.includes('conversion variance')) priorTopic = 'bottleneck';
+  else if (recentText.includes('2025')) priorTopic = 'historical_2025';
+  else if (recentText.includes('task')) priorTopic = 'tasks';
+  else if (recentText.includes('scale / change / stop') || priorBetId) priorTopic = 'bet_audit';
+
+  return { isFollowUp: true, priorBetId, priorTopic };
+}
+
+function formatSingleBetDeepDive(camp, state, analytics) {
+  const betDeals = state.deals.filter((d) => d.campaignId === camp.id);
+  const betTasks = state.tasks.filter((t) => t.campaignId === camp.id);
+  const allActions = buildPendingActions(analytics, state);
+  const matchingActions = allActions.filter((a) => {
+    if (camp.id === 'bet-5' && a.id === 'act-redeploy-bet5') return true;
+    if (camp.id === 'bet-4' && (a.id === 'act-bet4-stop' || a.id === 'act-bet4-change')) return true;
+    if (camp.id === 'bet-1' && a.id === 'act-bet1-sample') return true;
+    if (camp.id === 'bet-2' && a.id === 'act-bet2-cro') return true;
+    if (camp.id === 'bet-3' && a.id === 'act-payment-sprint') return true;
+    return false;
+  });
+
+  const dealLines = betDeals.length
+    ? betDeals.map(
+        (d) =>
+          `- **${d.brandName}** (${d.industry}) — Stage: **${d.stage}** | Contract: ${formatINR(d.dealValue)} | Paid: ${formatINR(d.paidAmount || 0)} | Owner: ${d.owner}`
+      )
+    : ['- No deals currently linked to this strategy.'];
+
+  return {
+    text: [
+      `### Bet ${camp.number}: ${camp.name} — Live Deep Dive`,
+      `- **[DATA] Status & Rule Evaluation:** \`${camp.evaluation.status}\` (${camp.status}) · Signal: **${camp.evaluation.metricValue}**`,
+      `- **[DATA] Confidence / Diagnostic:** ${camp.evaluation.confidenceNote}`,
+      `- **[DATA] Budget & Yield:** Allocated **${formatINR(camp.budgetAllocated)}** · Spent **${formatINR(camp.budgetSpent)}** · Unspent **${formatINR(camp.unspentBudget)}** · Cash Collected **${formatINR(camp.cashCollected)}** (${camp.roiMultiple.toFixed(1)}× ROI)`,
+      `- **[ASSUMPTION] Strategy Guardrail:** ICE **${camp.ice.score.toFixed(1)}** · Target ${camp.targetContribution} (${camp.baseSignedTarget} base deals) · ${camp.evaluation.recommendation}`,
+      ``,
+      `**Deals in Bet ${camp.number} (${betDeals.length}) [DATA]:**`,
+      ...dealLines,
+      ...(betTasks.length
+        ? [
+            ``,
+            `**Linked Tasks (${betTasks.length}) [DATA]:**`,
+            ...betTasks.map((t) => `- [${t.status}] ${t.title} (${t.owner}, ${t.deadline})`),
+          ]
+        : []),
+    ].join('\n'),
+    actions: matchingActions,
+    mode: 'deterministic',
+  };
+}
+
+/**
+ * Deterministic client-side fallback analyst.
+ * Supports multi-turn follow-ups via `history`, computes everything from live state tools,
+ * separates DATA vs ASSUMPTION, and explicitly flags unanswerable questions.
+ */
+export function runLocalAnalyst(query, state, history = []) {
+  const q = (query || '').toLowerCase().trim();
+  const analytics = computeDashboardAnalytics(state);
+  const {
+    kpis,
+    funnelStages,
+    conversionBottleneck,
+    expectedWeek4Prospects,
+    prospectPaceGap,
+    campaignStats,
+    scenarios,
+  } = analytics;
+  const allActions = buildPendingActions(analytics, state);
+
+  // 1. Strict uncertainty check: missing / unanswerable fields
+  if (isUnsupportedQuestion(q)) {
+    const mentions2025Cash = q.includes('2025') || q.includes('beardo');
     return {
       text: [
         `### Data Availability Check`,
-        `**The data can't answer this.** That field does not exist in the CampusX 2026 Growth Center database or the CampusFest 2025 historical dataset.`,
+        `**The data can't answer this.** That field is not recorded in the CampusX 2026 Growth Center database or the CampusFest 2025 historical dataset.`,
+        ...(mentions2025Cash
+          ? [
+              `- **[DATA - 2025 Caveat]:** CampusFest 2025 records \`confirmed_value_inr\` (e.g., Beardo ₹2,00,000 confirmed) and \`support_type\` (cash vs. in_kind), **not bank-receipt cash collected** or payment settlement dates.`,
+            ]
+          : []),
         ``,
-        `**What our database DOES track [DATA]:**`,
-        `- **2026 Live Pipeline:** 22+ sponsor deals with Brand Name, Industry, Strategy (Bet 1–5), Stage, Contract Value (₹), Paid Cash (₹), Owner, and Notes — *not* the sponsor's internal marketing budget, ad CTR/CPC, or post-event ROI.`,
-        `- **2026 Acquisition Budget:** Internal ₹1,40,000 acquisition budget across Bets 1–5 (currently ${formatINR(kpis.totalSpent)} spent).`,
-        `- **2025 Historical Baseline:** 180 researched, 60 qualified, 58 opportunities, 24 confirmed deals (₹22.4L confirmed value, NOT bank-receipt cash collected).`,
-        ``,
-        `Ask me about live funnel gaps, Scale/Change/Stop thresholds, Signed vs. Cash discrepancies, scenario forecasts, or 2025 channel conversion evidence.`,
+        `**What the database CAN answer [DATA]:**`,
+        `- **2026 Live Deals (${state.deals.length}):** Brand, Industry, Bet (1–5), Stage, Contract Value (₹), Cash Paid (₹), Owner, and Notes — *not* the sponsor's internal marketing budget, valuation, ad CTR/CPC, or post-event ROI.`,
+        `- **2026 Acquisition Budget:** Internal ₹1,40,000 budget across Bets 1–5 + Reserve (currently ${formatINR(kpis.totalSpent)} spent).`,
+        `- **Tasks & Thresholds:** Live open/done tasks, owners, deadlines, and editable Scale/Change/Stop thresholds.`,
       ].join('\n'),
       actions: [],
       mode: 'deterministic',
     };
   }
 
-  // 2. Signed vs Cash Gap Audit
-  if (q.includes('signed') && (q.includes('cash') || q.includes('paid') || q.includes('gap') || q.includes('unpaid'))) {
+  // 2. Check for specific Bet mention (direct or follow-up!)
+  const directBetId = detectBetMention(q);
+  const followUp = inferFollowUpContext(q, history);
+  const targetBetId = directBetId || (followUp.isFollowUp ? followUp.priorBetId : null);
+
+  if (
+    targetBetId &&
+    !q.includes('all 5') &&
+    !q.includes('all bets') &&
+    !q.includes('weekly growth review') &&
+    !q.includes('audit scale')
+  ) {
+    const camp = campaignStats.find((c) => c.id === targetBetId);
+    if (camp) {
+      return formatSingleBetDeepDive(camp, state, analytics);
+    }
+  }
+
+  // 3. Check if user asks about a specific brand in 2026 deals or 2025 top examples
+  const matchedDeal = state.deals.find((d) => q.includes(d.brandName.toLowerCase().split(' ')[0]));
+  if (matchedDeal && !q.includes('signed vs')) {
+    const camp = campaignStats.find((c) => c.id === matchedDeal.campaignId);
+    const unpaid = Math.max(0, matchedDeal.dealValue - (matchedDeal.paidAmount || 0));
+    return {
+      text: [
+        `### Sponsor Record: ${matchedDeal.brandName} [DATA]`,
+        `- **Industry & Owner:** ${matchedDeal.industry} · Owner: **${matchedDeal.owner}**`,
+        `- **Strategy:** Bet ${camp?.number} (${camp?.shortName})`,
+        `- **Stage:** **${matchedDeal.stage}**`,
+        `- **Contract Value:** ${formatINR(matchedDeal.dealValue)} · **Cash Paid:** ${formatINR(matchedDeal.paidAmount || 0)} · **Unpaid Balance:** ${formatINR(unpaid)}`,
+        `- **Notes:** ${matchedDeal.notes || 'None recorded.'}`,
+        ``,
+        `*(Note: Internal brand marketing budgets or external ROI are not stored in this table.)*`,
+      ].join('\n'),
+      actions: unpaid > 0 ? allActions.filter((a) => a.id === 'act-payment-sprint') : [],
+      mode: 'deterministic',
+    };
+  }
+
+  // 4. Industry or Owner breakdown queries
+  const mentionedIndustry = INDUSTRIES.find((ind) => q.includes(ind.toLowerCase()));
+  if (q.includes('industry') || q.includes('industries') || mentionedIndustry) {
+    const rows = INDUSTRIES.map((ind) => {
+      const list = state.deals.filter((d) => d.industry === ind);
+      const signedVal = list
+        .filter((d) => ['Signed', 'Paid'].includes(d.stage))
+        .reduce((s, d) => s + d.dealValue, 0);
+      const cash = list.reduce((s, d) => s + (d.paidAmount || 0), 0);
+      return `- **${ind}:** ${list.length} deals · Signed Value ${formatINR(signedVal)} · **Cash Paid ${formatINR(cash)}**`;
+    });
+    return {
+      text: [
+        `### 2026 Pipeline Breakdown by Industry [DATA]`,
+        ...rows,
+      ].join('\n'),
+      actions: [],
+      mode: 'deterministic',
+    };
+  }
+
+  if (q.includes('owner') || q.includes('riya') || q.includes('kabir') || q.includes('nisha')) {
+    const owners = [...new Set(state.deals.map((d) => d.owner))];
+    const rows = owners.map((own) => {
+      const list = state.deals.filter((d) => d.owner === own);
+      const cash = list.reduce((s, d) => s + (d.paidAmount || 0), 0);
+      const unpaid = list
+        .filter((d) => ['Signed', 'Paid'].includes(d.stage))
+        .reduce((s, d) => s + Math.max(0, d.dealValue - (d.paidAmount || 0)), 0);
+      const openTasks = state.tasks.filter((t) => t.owner === own && t.status !== 'Done').length;
+      return `- **${own}:** ${list.length} deals · Cash Collected **${formatINR(cash)}** · Unpaid **${formatINR(unpaid)}** · Open Tasks: **${openTasks}**`;
+    });
+    return {
+      text: [
+        `### 2026 Performance by Deal Owner [DATA]`,
+        ...rows,
+      ].join('\n'),
+      actions: [],
+      mode: 'deterministic',
+    };
+  }
+
+  // 5. Tasks & Audit Log queries
+  if (q.includes('task') || q.includes('action item') || q.includes('audit') || (followUp.isFollowUp && followUp.priorTopic === 'tasks')) {
+    const openTasks = state.tasks.filter((t) => t.status !== 'Done');
+    return {
+      text: [
+        `### Live Execution Tasks & Audit Summary [DATA]`,
+        `- **Open / In-Progress Tasks:** ${openTasks.length} of ${state.tasks.length} total`,
+        ...state.tasks.map(
+          (t) => `- **[${t.status}]** ${t.title} — *${t.owner}* (${t.deadline}, ${t.campaignId.toUpperCase()})`
+        ),
+        ``,
+        `**Recent Audit Log:**`,
+        ...(state.auditLog || []).slice(0, 4).map((l) => `- \`${l.timestamp}\` **${l.action}:** ${l.detail}`),
+      ].join('\n'),
+      actions: allActions.slice(0, 2),
+      mode: 'deterministic',
+    };
+  }
+
+  // 6. Signed vs Cash Gap Audit (direct or follow-up)
+  if (
+    (q.includes('signed') && (q.includes('cash') || q.includes('paid') || q.includes('gap') || q.includes('unpaid'))) ||
+    q.includes('who owes') ||
+    q.includes('outstanding') ||
+    (followUp.isFollowUp && followUp.priorTopic === 'signed_cash_gap')
+  ) {
     const unpaidDeals = state.deals.filter(
       (d) => ['Signed', 'Paid'].includes(d.stage) && d.dealValue - (d.paidAmount || 0) > 0
     );
@@ -353,8 +603,17 @@ export function runLocalAnalyst(query, state) {
     };
   }
 
-  // 3. Scale / Change / Stop Audit
-  if (q.includes('scale') || q.includes('change') || q.includes('stop') || q.includes('rule') || q.includes('bet') || q.includes('budget') || q.includes('flagship')) {
+  // 7. Scale / Change / Stop Audit
+  if (
+    q.includes('scale') ||
+    q.includes('change') ||
+    q.includes('stop') ||
+    q.includes('rule') ||
+    q.includes('bet') ||
+    q.includes('budget') ||
+    q.includes('redeploy') ||
+    q.includes('reallocate')
+  ) {
     const betLines = campaignStats.map((c) => {
       const confTag = c.evaluation.lowConfidence ? ` ⚠️ *${c.evaluation.confidenceNote}*` : '';
       return `- **Bet ${c.number} — ${c.shortName}:** \`${c.evaluation.status}\` | Signal: **${c.evaluation.metricValue}** | Spend: ${formatINR(c.budgetSpent)}/${formatINR(c.budgetAllocated)} | Cash: ${formatINR(c.cashCollected)}${confTag}\n  → *Action:* ${c.evaluation.recommendation}`;
@@ -379,8 +638,15 @@ export function runLocalAnalyst(query, state) {
     };
   }
 
-  // 4. Biggest Funnel Bottleneck
-  if (q.includes('bottleneck') || q.includes('funnel') || q.includes('drop') || q.includes('gap') || q.includes('stage')) {
+  // 8. Biggest Funnel Bottleneck (direct or follow-up)
+  if (
+    q.includes('bottleneck') ||
+    q.includes('funnel') ||
+    q.includes('drop') ||
+    q.includes('gap') ||
+    q.includes('stage') ||
+    (followUp.isFollowUp && followUp.priorTopic === 'bottleneck')
+  ) {
     const stageLines = funnelStages.map(
       (s) =>
         `- **${s.stage}:** **${s.actualRate}%** (${s.actualCount}/${s.fromCount}) vs. [ASSUMPTION] **${s.targetLabel}** target (${s.gapPct >= 0 ? `+${s.gapPct}%` : `${s.gapPct}%`} variance)`
@@ -405,8 +671,15 @@ export function runLocalAnalyst(query, state) {
     };
   }
 
-  // 5. Historical 2025 comparison or Projection / Scenario questions
-  if (q.includes('2025') || q.includes('historical') || q.includes('baseline') || q.includes('cold email') || q.includes('linkedin')) {
+  // 9. Historical 2025 comparison
+  if (
+    q.includes('2025') ||
+    q.includes('historical') ||
+    q.includes('baseline') ||
+    q.includes('cold email') ||
+    q.includes('linkedin') ||
+    (followUp.isFollowUp && followUp.priorTopic === 'historical_2025')
+  ) {
     return {
       text: [
         `### CampusFest 2025 Historical Evidence vs. 2026 Assumptions`,
@@ -420,6 +693,7 @@ export function runLocalAnalyst(query, state) {
     };
   }
 
+  // 10. Projection / Scenario questions
   if (q.includes('downside') || q.includes('stretch') || q.includes('forecast') || q.includes('projection') || q.includes('scenario')) {
     return {
       text: [
@@ -434,7 +708,7 @@ export function runLocalAnalyst(query, state) {
     };
   }
 
-  // 6. Default: Weekly Growth Review (Executive Summary)
+  // 11. Default: Weekly Growth Review (Executive Summary)
   const scaleList = campaignStats.filter((c) => c.evaluation.status === 'SCALE').map((c) => `Bet ${c.number} (${c.shortName})`);
   const changeList = campaignStats.filter((c) => c.evaluation.status === 'CHANGE').map((c) => `Bet ${c.number} (${c.shortName})`);
   const stopList = campaignStats.filter((c) => c.evaluation.status === 'STOP').map((c) => `Bet ${c.number} (${c.shortName})`);
