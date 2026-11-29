@@ -1,0 +1,35 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer utilities {
+  .bg-hatched-amber {
+    background-color: #fef3c7;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      #f59e0b,
+      #f59e0b 6px,
+      #fde68a 6px,
+      #fde68a 12px
+    );
+  }
+}
+
+/* Clean thin scrollbars for docked panels and tables */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
