@@ -3,7 +3,7 @@
 **Challenge B — Sponsorship Growth:** Maximize sponsorship cash received before CampusX opens  
 **Event:** CampusX (Bengaluru) · 2 Days · 10,000 Unique Attendees (*Campus Carnival, Innovation Arena, FounderX Summit, Brand Experience Boulevard*)  
 **Live App:** [https://risa23b3030-vkzk.vercel.app/](https://risa23b3030-vkzk.vercel.app/)  
-**Author:** Aaditya Shah (24b3020) · Associate PM – Growth Assignment
+**Author:** Aaditya Shah (24b3020) 
 
 ---
 
