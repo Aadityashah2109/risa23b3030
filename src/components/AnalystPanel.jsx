@@ -172,13 +172,13 @@ export default function AnalystPanel({
       // Fallback handled below
     }
 
-    if (!replyData || !replyData.text) {
-      replyData = runLocalAnalyst(trimmed, state);
-    }
+      if (!replyData || !replyData.text) {
+        replyData = runLocalAnalyst(trimmed, state, messages);
+      }
 
     setEngineLabel(
-      replyData.engine === 'gemini-3.8-flash'
-        ? 'Gemini 3.8 Flash · Tool-Calling'
+      replyData.engine?.startsWith('gemini')
+        ? `Live AI (${replyData.engine}) · Tool-Calling`
         : 'Deterministic Tool Engine'
     );
 
