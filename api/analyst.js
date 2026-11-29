@@ -177,91 +177,115 @@ export default async function handler(req, res) {
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      const local = runLocalAnalyst(message, state);
+      const local = runLocalAnalyst(message, state, history);
       return res.status(200).json({ ...local, engine: 'deterministic-fallback' });
     }
 
     const ai = new GoogleGenAI({ apiKey });
-    const contents = [
-      ...history.slice(-6).map((m) => ({
+    // Ensure Gemini contents always start with a 'user' turn and exclude synthetic welcome/system cards
+    const cleanHistory = history
+      .filter((m) => m.id !== 'welcome' && m.engine !== 'system-confirmation' && m.text)
+      .slice(-6)
+      .map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.text }],
-      })),
+      }));
+    while (cleanHistory.length > 0 && cleanHistory[0].role !== 'user') {
+      cleanHistory.shift();
+    }
+
+    const contents = [
+      ...cleanHistory,
       { role: 'user', parts: [{ text: message }] },
     ];
 
     const collectedActions = [];
     let finalText = '';
+    const modelsToTry = ['gemini-3.8-flash', 'gemini-2.5-flash'];
+    let usedModel = modelsToTry[0];
 
-    for (let step = 0; step < 5; step += 1) {
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents,
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
-          temperature: 0.2,
-        },
-      });
+    for (const candidateModel of modelsToTry) {
+      try {
+        usedModel = candidateModel;
+        const turnContents = structuredClone(contents);
+        collectedActions.length = 0;
+        finalText = '';
 
-      const functionCalls = response.functionCalls;
-      if (functionCalls && functionCalls.length > 0) {
-        const modelContent = response.candidates?.[0]?.content;
-        if (modelContent) {
-          contents.push(modelContent);
-        }
+        for (let step = 0; step < 5; step += 1) {
+          const response = await ai.models.generateContent({
+            model: candidateModel,
+            contents: turnContents,
+            config: {
+              systemInstruction: SYSTEM_INSTRUCTION,
+              tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
+              temperature: 0.2,
+            },
+          });
 
-        const toolResponseParts = functionCalls.map((fc) => {
-          if (fc.name === 'propose_growth_action') {
-            const actionCard = convertProposedAction(fc.args || {});
-            collectedActions.push(actionCard);
-            return {
-              functionResponse: {
-                name: fc.name,
-                response: {
-                  result: {
-                    status: 'STAGED_FOR_USER_CONFIRMATION',
-                    actionId: actionCard.id,
-                    note: 'Action card rendered in UI. Do not claim it has been executed yet.',
+          const functionCalls = response.functionCalls;
+          if (functionCalls && functionCalls.length > 0) {
+            const modelContent = response.candidates?.[0]?.content;
+            if (modelContent) {
+              turnContents.push(modelContent);
+            }
+
+            const toolResponseParts = functionCalls.map((fc) => {
+              if (fc.name === 'propose_growth_action') {
+                const actionCard = convertProposedAction(fc.args || {});
+                collectedActions.push(actionCard);
+                return {
+                  functionResponse: {
+                    name: fc.name,
+                    response: {
+                      result: {
+                        status: 'STAGED_FOR_USER_CONFIRMATION',
+                        actionId: actionCard.id,
+                        note: 'Action card rendered in UI. Do not claim it has been executed yet.',
+                      },
+                    },
                   },
+                };
+              }
+
+              const result = executeQueryTool(fc.name, fc.args || {}, state);
+              return {
+                functionResponse: {
+                  name: fc.name,
+                  response: { result },
                 },
-              },
-            };
+              };
+            });
+
+            turnContents.push({ role: 'user', parts: toolResponseParts });
+            continue;
           }
 
-          const result = executeQueryTool(fc.name, fc.args || {}, state);
-          return {
-            functionResponse: {
-              name: fc.name,
-              response: { result },
-            },
-          };
-        });
+          finalText = response.text || '';
+          break;
+        }
 
-        contents.push({ role: 'user', parts: toolResponseParts });
-        continue;
+        if (finalText) break;
+      } catch (modelErr) {
+        console.warn(`Model ${candidateModel} failed, trying fallback:`, modelErr?.message);
       }
-
-      finalText = response.text || '';
-      break;
     }
 
     if (!finalText) {
-      const local = runLocalAnalyst(message, state);
+      const local = runLocalAnalyst(message, state, history);
       return res.status(200).json({ ...local, engine: 'deterministic-fallback' });
     }
 
     return res.status(200).json({
       text: finalText,
       actions: collectedActions,
-      engine: 'gemini-3.8-flash',
+      engine: usedModel,
     });
   } catch (err) {
     console.error('Analyst API error:', err);
     try {
-      const { message, state } = req.body || {};
+      const { message, state, history = [] } = req.body || {};
       if (message && state) {
-        const local = runLocalAnalyst(message, state);
+        const local = runLocalAnalyst(message, state, history);
         return res.status(200).json({ ...local, engine: 'deterministic-fallback' });
       }
     } catch {
