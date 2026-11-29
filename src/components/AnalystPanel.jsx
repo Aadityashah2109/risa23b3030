@@ -220,7 +220,7 @@ export default function AnalystPanel({
     <aside
       className={`${
         isOpenMobile ? 'fixed inset-0 z-50 flex' : 'hidden'
-      } lg:sticky lg:top-[109px] lg:flex lg:h-[calc(100vh-109px)] lg:flex-col lg:border-l lg:border-slate-200 lg:bg-white`}
+      } lg:sticky lg:top-[105px] lg:flex lg:h-[calc(100vh-105px)] lg:flex-col lg:border-l lg:border-slate-200/80 lg:bg-white`}
     >
       {/* Mobile backdrop */}
       {isOpenMobile && (
@@ -231,16 +231,16 @@ export default function AnalystPanel({
       )}
 
       <div className="relative z-10 ml-auto flex h-full w-full max-w-md flex-col bg-white shadow-2xl lg:max-w-none lg:shadow-none">
-        {/* Panel Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 px-4 py-3 text-white">
+        {/* Clean Light Panel Header */}
+        <div className="flex items-center justify-between border-b border-slate-200/80 bg-white px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-500/20 text-teal-400">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
               <Bot className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold tracking-tight">Embedded AI Growth Analyst</h2>
-              <div className="flex items-center gap-1.5 text-[10px] text-slate-300">
-                <Sparkles className="h-3 w-3 text-teal-400" />
+              <h2 className="text-sm font-bold text-slate-900">AI Growth Analyst</h2>
+              <div className="flex items-center gap-1 text-[11px] text-slate-500">
+                <Sparkles className="h-3 w-3 text-teal-600" />
                 <span>{engineLabel}</span>
               </div>
             </div>
@@ -248,7 +248,7 @@ export default function AnalystPanel({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 hover:text-white lg:hidden"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 lg:hidden"
             aria-label="Close AI Analyst"
           >
             <X className="h-5 w-5" />
@@ -256,7 +256,7 @@ export default function AnalystPanel({
         </div>
 
         {/* Message Stream */}
-        <div className="flex-1 space-y-4 overflow-y-auto bg-slate-50/60 p-4">
+        <div className="flex-1 space-y-4 overflow-y-auto bg-slate-50/50 p-5">
           {messages.map((msg) => (
             <div
               key={msg.id}
